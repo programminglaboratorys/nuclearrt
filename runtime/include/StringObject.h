@@ -151,11 +151,14 @@ public:
 	}
 
 	void GetFontsUsed(std::vector<unsigned int>& fontsUsed) override {
-		for (auto& paragraph : Paragraphs)
-		{
-			fontsUsed.push_back(paragraph.Font);
-		}
-		return;
+	int GetWidth() const
+	{
+		return Width;
+	}
+
+	int GetHeight() const
+	{
+		return Height;
 	}
 
 	ObjectGlobalDataString* CreateGlobalData() override {

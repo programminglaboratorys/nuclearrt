@@ -17,13 +17,13 @@
 #include "ObjectGlobalData.h"
 
 class Frame;
+class Transition;
 
 class Application
 {
 public:
 	static Application& Instance()
 	{
-		static Application instance;
 		return instance;
 	}
 
@@ -50,6 +50,7 @@ public:
 
 	void QueueStateChange(GameState newState, int frameIndex = -1);
 	GameState GetCurrentState() const { return currentState; }
+	bool IsTransitionRunning() const { return transition != nullptr || pendingFadeIn; }
 
 	CValue Random(CValue max);
 	CValue Random(short max);
@@ -75,6 +76,19 @@ private:
 	int newFrameIndex;
 	void RunState();
 
+	// frame transitions
+	std::unique_ptr<Transition> transition;
+	bool pendingFadeIn = false;
+	bool fadeOutCompleted = false;
+	bool hasPreviousFrameImage = false;
+	bool StartFadeOut();
+	void StartFadeIn();
+	bool UpdateTransition();
+
 	std::vector<ObjectGlobalData*> globalObjectData;
 	void MergeGlobalObjectData(std::vector<ObjectGlobalData*> frameData);
+
+	static Application instance;
 };
+
+inline Application Application::instance;

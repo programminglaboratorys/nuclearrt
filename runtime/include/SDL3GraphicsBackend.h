@@ -55,7 +55,7 @@ public:
 	void LoadTexture(int id) override;
 	void UnloadTexture(int id) override;
 	void DrawTexture(int id, int x, int y, int offsetX, int offsetY, int angle, float scaleX, float scaleY, int color, int effect, unsigned char effectParameter, EffectInstance* effectInstance = nullptr) override;
-	void DrawQuickBackdrop(int x, int y, int width, int height, Shape* shape) override;
+	void DrawQuickBackdrop(int x, int y, int width, int height, Shape* shape, int rgbCoefficient, int effect, unsigned char effectParameter, EffectInstance* effectInstance = nullptr) override;
 	void DrawCounterBar(int x, int y, Counter* counter) override;
 	void DrawBitmap(Bitmap& bitmap, int x, int y) override;
 	void DrawEffectRect(int x, int y, int width, int height, int rgbCoefficient, int effect, unsigned char effectParameter, EffectInstance* effectInstance) override;
@@ -63,6 +63,13 @@ public:
 	void LoadFont(int id) override;
 	void UnloadFont(int id) override;
 	void DrawText(FontInfo *fontInfo, int x, int y, int width, int height, unsigned char horizontalAlignment, unsigned char verticalAlignment, int color, const std::string &text, int objectHandle = -1, int rgbCoefficient = 0xFFFFFF, int effect = 0, unsigned char effectParameter = 0, EffectInstance* effectInstance = nullptr) override;
+
+	bool SupportsTransitions() override { return transitionShaderProgram != 0; }
+	void GetTransitionDisplaySize(int& width, int& height) override;
+	void CaptureTransitionSurface(int surface) override;
+	void FillTransitionSurface(int surface, int color) override;
+	void DrawTransitionSurface(int surface, float xDest, float yDest, float wDest, float hDest, float u0, float v0, float u1, float v1, float alpha, int pattern, float patternWidth, float patternHeight, float surfaceWidth, float surfaceHeight) override;
+	void ReleaseTransitionSurfaces() override;
 
 	SDL_FRect CalculateRenderTargetRect();
 	SDL_Window* GetSDLWindow() const { return window; }
@@ -118,6 +125,23 @@ private:
 
 	std::unordered_map<std::string, EffectShader> thirdPartyShaders;
 
+	GLuint transitionShaderProgram = 0;
+	GLint transitionShaderMVPLoc = -1;
+	GLint transitionShaderTextureLoc = -1;
+	GLint transitionShaderAlphaLoc = -1;
+	GLint transitionShaderPatternLoc = -1;
+	GLint transitionShaderSizeLoc = -1;
+	GLint transitionShaderRevealLoc = -1;
+
+	struct TransitionSurfaceTarget {
+		GLuint framebuffer = 0;
+		GLuint texture = 0;
+		int width = 0;
+		int height = 0;
+	};
+	TransitionSurfaceTarget transitionSurfaces[2];
+	TransitionSurfaceTarget* EnsureTransitionSurface(int surface);
+
 	GLuint sceneBackgroundTexture = 0;
 	GLuint sceneBackgroundFBO = 0;
 	int sceneBackgroundWidth = 0;
@@ -127,6 +151,14 @@ private:
 	GLuint effectBackgroundFBO = 0;
 	int effectBackgroundWidth = 0;
 	int effectBackgroundHeight = 0;
+
+	GLuint quickBackdropTexture = 0;
+	GLuint quickBackdropFBO = 0;
+	int quickBackdropWidth = 0;
+	int quickBackdropHeight = 0;
+	void EnsureQuickBackdropTarget(int width, int height);
+	void DrawQuickBackdropShape(int x, int y, int width, int height, Shape* shape, bool flipY = false);
+	void DrawBitmapQuad(Bitmap& bitmap, float x, float y, float width, float height);
 	
 	void CreateStandardShaders();
 	void UseEffectShader(int effect);
