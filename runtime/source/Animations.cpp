@@ -44,21 +44,16 @@ bool Animations::IsFacingDirectionMask(int directionMask) const
 	return (1 << (GetCurrentDirection().GetIntValue())) & directionMask;
 }
 
-std::vector<unsigned int> Animations::GetImagesUsed() const
+void Animations::GetImagesUsed(std::vector<unsigned int>& imagesUsed) const
 {
-	std::vector<unsigned int> imagesUsed;
-	for (const Sequence* sequence : *Sequences) {
-		if (sequence == nullptr) continue;
-		for (const auto direction : sequence->Directions) {
-			if (direction == nullptr) continue;
-			for (const auto& frame : direction->Frames) {
-				if (std::find(imagesUsed.begin(), imagesUsed.end(), frame) == imagesUsed.end()) {
-					imagesUsed.push_back(frame);
-				}
-			} 
+	for (const auto& sequencePair : *Sequences) {
+		const auto& sequence = sequencePair.second;
+		for (const auto& directionPair : sequence->Directions) {
+			for (const auto& frame : directionPair.second->Frames) {
+				imagesUsed.push_back(frame);
+			}
 		}
 	}
-	return imagesUsed;
 }
 
 unsigned int Animations::GetCurrentImageHandle() const {
