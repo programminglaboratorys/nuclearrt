@@ -269,7 +269,7 @@ void Frame::UpdateScrolling(int newX, int newY)
 		int nX = (instance->GetX().GetIntValue() + oldLayerDx) - newLayerDx + deltaX;
 		int nY = (instance->GetY().GetIntValue() + oldLayerDy) - newLayerDy + deltaY;
 
-		instance->SetPosition(CValue(nX), CValue(nY));
+			instance->SetPosition(CValue(nX), CValue(nY));
 	}
 }
 
@@ -548,46 +548,20 @@ void Frame::DrawCounterNumbers(CounterBase* counter, int value, int x, int y)
 	}
 }
 
-std::vector<unsigned int> Frame::GetImagesUsed()
-{
-	std::vector<unsigned int> imagesUsed;
-	
+void Frame::GetImagesUsed(std::vector<unsigned int>& imagesUsed)
+{	
 	for (auto& [handle, instance] : ObjectInstances)
 	{
-		std::vector<unsigned int> instanceImages = instance->GetImagesUsed();
-		for (unsigned int image : instanceImages)
-		{
-			if (std::find(imagesUsed.begin(), imagesUsed.end(), image) == imagesUsed.end())
-			{
-				imagesUsed.push_back(image);
-			}
-		}
+		instance->GetImagesUsed(imagesUsed);
 	}
-
-	return imagesUsed;
 }
 
-std::vector<unsigned int> Frame::GetFontsUsed()
+void Frame::GetFontsUsed(std::vector<unsigned int>& fontsUsed)
 {
-	std::vector<unsigned int> fontsUsed;
-
 	for (auto& [handle, instance] : ObjectInstances)
 	{
-		std::vector<unsigned int> instanceFonts = instance->GetFontsUsed();
-		for (unsigned int font : instanceFonts)
-		{
-			if (std::find(fontsUsed.begin(), fontsUsed.end(), font) == fontsUsed.end())
-			{
-				fontsUsed.push_back(font);
-			}
-		}
+		instance->GetFontsUsed(fontsUsed);
 	}
-
-	//erase any duplicates
-	std::sort(fontsUsed.begin(), fontsUsed.end());
-	fontsUsed.erase(std::unique(fontsUsed.begin(), fontsUsed.end()), fontsUsed.end());
-
-	return fontsUsed;
 }
 
 ObjectInstance* Frame::CreateInstance(ObjectInstance* createdInstance, short x, short y, unsigned int layer, short instanceValue, unsigned int objectInfoHandle, short angle, bool postInitialize, ObjectInstance* parentInstance)
@@ -604,7 +578,8 @@ ObjectInstance* Frame::CreateInstance(ObjectInstance* createdInstance, short x, 
 	// Load any textures needed for this instance
 	if (postInitialize) // objs created on init have textures loaded in application
 	{
-		std::vector<unsigned int> texturesToLoad = createdInstance->GetImagesUsed();
+		std::vector<unsigned int> texturesToLoad;
+		createdInstance->GetImagesUsed(texturesToLoad);
 		auto backend = Application::Instance().GetBackend();
 		for (unsigned int textureId : texturesToLoad) {
 			backend->graphics->LoadTexture(textureId);
@@ -612,6 +587,9 @@ ObjectInstance* Frame::CreateInstance(ObjectInstance* createdInstance, short x, 
 	}
 	
 	ObjectInstances[createdInstance->Handle] = createdInstance;
+	for (ObjectSelector* selector : Selectors) {
+		selector->Track(createdInstance);
+	}
 	if (parentInstance) {
 		createdInstance->SetX(createdInstance->GetX() + parentInstance->GetX());
 		createdInstance->SetY(createdInstance->GetY() + parentInstance->GetY());
@@ -621,25 +599,25 @@ ObjectInstance* Frame::CreateInstance(ObjectInstance* createdInstance, short x, 
 	//init movement and extensions
 	if (createdInstance->Type == 2) // Common object
 	{
-		for (auto& [handle, movement] : ((Active*)createdInstance)->movements.items)
+		auto* active = (Active*)createdInstance;
+		for (Movement* movement : active->movements.items)
 		{
 			movement->Instance = createdInstance;
 			movement->Initialize();
-
-			if (handle == 0) movement->OnEnabled();
 		}
+		active->movements.items[0]->OnEnabled();
 
-		((Active*)createdInstance)->animations.AutomaticRotation = ((Active*)createdInstance)->AutomaticRotation;
+		active->animations.AutomaticRotation = active->AutomaticRotation;
 	}
 	else if (createdInstance->Type == 5 || createdInstance->Type == 6 || createdInstance->Type == 7) // Counter
 	{
-		for (auto& [handle, movement] : ((CounterBase*)createdInstance)->movements.items)
+		auto* counter = (CounterBase*)createdInstance;
+		for (Movement* movement : counter->movements.items)
 		{
 			movement->Instance = createdInstance;
 			movement->Initialize();
-
-			if (handle == 0) movement->OnEnabled();
 		}
+		counter->movements.items[0]->OnEnabled();
 	}
 	else if (createdInstance->Type >= 32) // Extension
 	{
@@ -708,35 +686,49 @@ void Frame::MoveObjectToBack(ObjectInstance* instance)
 
 void Frame::MoveObjectInFrontOf(ObjectInstance* instance, unsigned int oiHandle)
 {	
+	auto& instances = Layers[instance->Layer].instances;
+	auto self = std::find(instances.begin(), instances.end(), instance);
+	if (self == instances.end()) return;
+	int selfIndex = (int)(self - instances.begin());
+
+	// topmost instance of the target object, excluding the current instance
 	int maxIndex = -1;
-	for (int i = 0; i < Layers[instance->Layer].instances.size(); i++)
+	for (int i = 0; i < (int)instances.size(); i++)
 	{
-		if (Layers[instance->Layer].instances[i]->ObjectInfoHandle == oiHandle)
+		if (i != selfIndex && instances[i]->ObjectInfoHandle == oiHandle)
 		{
 			maxIndex = i;
 		}
 	}
 
 	if (maxIndex == -1) return;
-	Layers[instance->Layer].instances.erase(std::find(Layers[instance->Layer].instances.begin(), Layers[instance->Layer].instances.end(), instance));
-	Layers[instance->Layer].instances.insert(Layers[instance->Layer].instances.begin() + maxIndex + 1, instance);
+	instances.erase(self);
+	if (selfIndex < maxIndex) maxIndex--; // erase shifted the target down
+	instances.insert(instances.begin() + maxIndex + 1, instance);
 }
 
 void Frame::MoveObjectBehindOf(ObjectInstance* instance, unsigned int oiHandle)
 {
-	
+	auto& instances = Layers[instance->Layer].instances;
+	auto self = std::find(instances.begin(), instances.end(), instance);
+	if (self == instances.end()) return;
+	int selfIndex = (int)(self - instances.begin());
+
+	// bottommost instance of the target object, excluding the current instance
 	int minIndex = -1;
-	for (int i = Layers[instance->Layer].instances.size() - 1; i >= 0; i--)
+	for (int i = 0; i < (int)instances.size(); i++)
 	{
-		if (Layers[instance->Layer].instances[i]->ObjectInfoHandle == oiHandle)
+		if (i != selfIndex && instances[i]->ObjectInfoHandle == oiHandle)
 		{
 			minIndex = i;
+			break;
 		}
 	}
-	
+
 	if (minIndex == -1) return;
-	Layers[instance->Layer].instances.erase(std::find(Layers[instance->Layer].instances.begin(), Layers[instance->Layer].instances.end(), instance));
-	Layers[instance->Layer].instances.insert(Layers[instance->Layer].instances.begin() + minIndex, instance);
+	instances.erase(self);
+	if (selfIndex < minIndex) minIndex--; // erase shifted the target down
+	instances.insert(instances.begin() + minIndex, instance);
 }
 
 int Frame::GetMouseX()

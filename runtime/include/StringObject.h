@@ -150,13 +150,15 @@ public:
 			return Paragraphs[CurrentParagraph].VerticalAlignment;
 	}
 
-	std::vector<unsigned int> GetFontsUsed() override {
-		std::vector<unsigned int> fontsUsed;
-		for (auto& paragraph : Paragraphs)
-		{
-			fontsUsed.push_back(paragraph.Font);
-		}
-		return fontsUsed;
+	void GetFontsUsed(std::vector<unsigned int>& fontsUsed) override {
+	int GetWidth() const
+	{
+		return Width;
+	}
+
+	int GetHeight() const
+	{
+		return Height;
 	}
 
 	ObjectGlobalDataString* CreateGlobalData() override {

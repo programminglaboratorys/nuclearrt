@@ -13,7 +13,7 @@
 #include <SDL3_image/SDL_image.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include "lz4.h"
-#ifdef _DEBUG
+#ifdef NUCLEAR_DEBUG_UI
 #include "DebugUI.h"
 #include "imgui.h"
 #include <imgui_impl_sdl3.h>
@@ -136,7 +136,7 @@ void SDL3GraphicsBackend::Initialize() {
 	logicalRenderHeight = gameHeight;
 	CreateRenderTarget(gameWidth, gameHeight);
 
-#ifdef _DEBUG
+#ifdef NUCLEAR_DEBUG_UI
 	DEBUG_UI.Initialize(window, glContext);
 
 	DEBUG_UI.AddWindow(Application::Instance().GetAppData()->GetAppName(), [this]()
@@ -241,7 +241,7 @@ void SDL3GraphicsBackend::Initialize() {
 
 void SDL3GraphicsBackend::Deinitialize()
 {
-#ifdef _DEBUG
+#ifdef NUCLEAR_DEBUG_UI
 	DEBUG_UI.Shutdown();
 #endif
 
@@ -332,6 +332,13 @@ void SDL3GraphicsBackend::Deinitialize()
 	}
 	thirdPartyShaders.clear();
 
+	if (transitionShaderProgram != 0)
+	{
+		glDeleteProgram(transitionShaderProgram);
+		transitionShaderProgram = 0;
+	}
+	ReleaseTransitionSurfaces();
+
 	if (sceneBackgroundFBO != 0)
 	{
 		glDeleteFramebuffers(1, &sceneBackgroundFBO);
@@ -357,6 +364,19 @@ void SDL3GraphicsBackend::Deinitialize()
 	}
 	effectBackgroundWidth = 0;
 	effectBackgroundHeight = 0;
+
+	if (quickBackdropFBO != 0)
+	{
+		glDeleteFramebuffers(1, &quickBackdropFBO);
+		quickBackdropFBO = 0;
+	}
+	if (quickBackdropTexture != 0)
+	{
+		glDeleteTextures(1, &quickBackdropTexture);
+		quickBackdropTexture = 0;
+	}
+	quickBackdropWidth = 0;
+	quickBackdropHeight = 0;
 
 	if (glContext != nullptr)
 	{
@@ -530,8 +550,8 @@ GLuint SDL3GraphicsBackend::CaptureObjectBackground(int x, int y, int width, int
 
 	int srcX = std::max(0, x);
 	int srcY = std::max(0, y);
-	int srcW = std::min(width, logicalRenderWidth - srcX);
-	int srcH = std::min(height, logicalRenderHeight - srcY);
+	int srcW = std::min(x + width, logicalRenderWidth) - srcX;
+	int srcH = std::min(y + height, logicalRenderHeight) - srcY;
 	if (srcW > 0 && srcH > 0)
 	{
 		int pixelSrcX = static_cast<int>(std::lround(srcX * coordScaleX));
@@ -543,6 +563,8 @@ GLuint SDL3GraphicsBackend::CaptureObjectBackground(int x, int y, int width, int
 
 		int dstX = static_cast<int>(std::lround(static_cast<float>(srcX - x) * coordScaleX));
 		int dstYFromTop = static_cast<int>(std::lround(static_cast<float>(srcY - y) * coordScaleY));
+		pixelSrcW = std::min(pixelSrcW, pixelW - dstX);
+		pixelSrcH = std::min(pixelSrcH, pixelH - dstYFromTop);
 
 		if (pixelSrcW > 0 && pixelSrcH > 0 && dstX >= 0 && dstYFromTop >= 0 && dstX + pixelSrcW <= pixelW && dstYFromTop + pixelSrcH <= pixelH)
 		{
@@ -628,7 +650,7 @@ void SDL3GraphicsBackend::BeginDrawing()
 	glViewport(0, 0, renderTargetWidth, renderTargetHeight);
 	drawingLayer = false;
 
-#ifdef _DEBUG
+#ifdef NUCLEAR_DEBUG_UI
 	DEBUG_UI.BeginFrame();
 #endif
 }
@@ -692,7 +714,7 @@ void SDL3GraphicsBackend::EndDrawing()
 	glDrawArrays(GL_TRIANGLES, 0, 6);
 	glBindVertexArray(0);
 
-#ifdef _DEBUG
+#ifdef NUCLEAR_DEBUG_UI
 	DEBUG_UI.EndFrame();
 #endif
 
@@ -915,6 +937,20 @@ void SDL3GraphicsBackend::CreateStandardShaders()
 	gradientShaderColor2Loc = glGetUniformLocation(gradientShaderProgram, "uColor2");
 	gradientShaderVerticalLoc = glGetUniformLocation(gradientShaderProgram, "uVertical");
 	gradientShaderCircleClipLoc = glGetUniformLocation(gradientShaderProgram, "circleClip");
+
+	std::string transitionFragSrc = LoadShaderSource("shaders/standard/transition.frag");
+	transitionShaderProgram = transitionFragSrc.empty() ? 0 : CreateShaderProgram(vertexSrc.c_str(), transitionFragSrc.c_str());
+	if (transitionShaderProgram == 0)
+	{
+		backend->GetPlatform()->Log("Failed to create transition shader program, frame transitions are disabled");
+		return;
+	}
+	transitionShaderMVPLoc = glGetUniformLocation(transitionShaderProgram, "uMVP");
+	transitionShaderTextureLoc = glGetUniformLocation(transitionShaderProgram, "uTexture");
+	transitionShaderAlphaLoc = glGetUniformLocation(transitionShaderProgram, "uAlpha");
+	transitionShaderPatternLoc = glGetUniformLocation(transitionShaderProgram, "uPattern");
+	transitionShaderSizeLoc = glGetUniformLocation(transitionShaderProgram, "uSize");
+	transitionShaderRevealLoc = glGetUniformLocation(transitionShaderProgram, "uReveal");
 }
 
 void SDL3GraphicsBackend::UseEffectShader(int effect)
@@ -1070,6 +1106,8 @@ void SDL3GraphicsBackend::ApplyEffectParameters(EffectInstance *effectInstance, 
 			for (auto &param : effectInstance->Parameters)
 			{
 				GLint loc = glGetUniformLocation(shader->program, param.Name.c_str());
+				if (loc < 0) // auto-translated shaders suffix parameters whose names are reserved in GLSL
+					loc = glGetUniformLocation(shader->program, (param.Name + "_").c_str());
 				if (loc < 0)
 					continue;
 				if (param.Type == 0)
@@ -1164,6 +1202,10 @@ void SDL3GraphicsBackend::RenderQuad(float x, float y, float w, float h, float a
 	else if (static_cast<GLuint>(currentProgram) == gradientShaderProgram)
 	{
 		mvpLoc = gradientShaderMVPLoc;
+	}
+	else if (transitionShaderProgram != 0 && static_cast<GLuint>(currentProgram) == transitionShaderProgram)
+	{
+		mvpLoc = transitionShaderMVPLoc;
 	}
 	else
 	{
@@ -1379,8 +1421,115 @@ EffectShader *SDL3GraphicsBackend::LoadShader(const std::string &name, const std
 	return &inserted.first->second;
 }
 
-void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height, Shape *shape)
+void SDL3GraphicsBackend::EnsureQuickBackdropTarget(int width, int height)
 {
+	if (quickBackdropTexture != 0 && quickBackdropWidth == width && quickBackdropHeight == height)
+	{
+		return;
+	}
+
+	if (quickBackdropFBO != 0)
+	{
+		glDeleteFramebuffers(1, &quickBackdropFBO);
+		quickBackdropFBO = 0;
+	}
+	if (quickBackdropTexture != 0)
+	{
+		glDeleteTextures(1, &quickBackdropTexture);
+		quickBackdropTexture = 0;
+	}
+
+	glGenTextures(1, &quickBackdropTexture);
+	glBindTexture(GL_TEXTURE_2D, quickBackdropTexture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+	glGenFramebuffers(1, &quickBackdropFBO);
+	glBindFramebuffer(GL_FRAMEBUFFER, quickBackdropFBO);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, quickBackdropTexture, 0);
+
+	quickBackdropWidth = width;
+	quickBackdropHeight = height;
+}
+
+void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height, Shape *shape, int rgbCoefficient, int effect, unsigned char effectParameter, EffectInstance *effectInstance)
+{
+	if (width <= 0 || height <= 0)
+	{
+		return;
+	}
+
+	// semitransparent doesn't have rgb coeff
+	if (effect == 1)
+		rgbCoefficient = 0xFFFFFF;
+
+	bool isPlain = effectInstance == nullptr && effectParameter == 0 && (rgbCoefficient & 0xFFFFFF) == 0xFFFFFF && (effect == 0 || effect == 1 || effect == 4096);
+	if (isPlain || logicalRenderWidth <= 0 || logicalRenderHeight <= 0)
+	{
+		DrawQuickBackdropShape(x, y, width, height, shape);
+		return;
+	}
+
+	// render the shape offscreen so it can go through the effect shaders like a texture
+	float coordScaleX = static_cast<float>(renderTargetWidth) / static_cast<float>(logicalRenderWidth);
+	float coordScaleY = static_cast<float>(renderTargetHeight) / static_cast<float>(logicalRenderHeight);
+	int pixelW = std::max(1, static_cast<int>(std::lround(static_cast<float>(width) * coordScaleX)));
+	int pixelH = std::max(1, static_cast<int>(std::lround(static_cast<float>(height) * coordScaleY)));
+
+	EnsureQuickBackdropTarget(pixelW, pixelH);
+	glBindFramebuffer(GL_FRAMEBUFFER, quickBackdropFBO);
+	glViewport(0, 0, pixelW, pixelH);
+	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+
+	int savedLogicalWidth = logicalRenderWidth;
+	int savedLogicalHeight = logicalRenderHeight;
+	logicalRenderWidth = width;
+	logicalRenderHeight = height;
+	DrawQuickBackdropShape(0, 0, width, height, shape, true);
+	logicalRenderWidth = savedLogicalWidth;
+	logicalRenderHeight = savedLogicalHeight;
+
+	RestoreDrawFramebuffer();
+
+	bool needsBlendRestore = false;
+	if (effect == 9) // Add
+	{
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE);
+		needsBlendRestore = true;
+	}
+	else if (effect == 11) // Subtract
+	{
+		glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		needsBlendRestore = true;
+	}
+
+	GLuint backgroundTextureId = 0;
+	if (effectInstance != nullptr && effectInstance->UsesBackground)
+	{
+		backgroundTextureId = CaptureObjectBackground(x, y, width, height);
+	}
+
+	ApplyEffectParameters(effectInstance, pixelW, pixelH, rgbCoefficient, effect, effectParameter, quickBackdropTexture, backgroundTextureId);
+
+	RenderQuad(static_cast<float>(x), static_cast<float>(y), static_cast<float>(width), static_cast<float>(height));
+
+	if (needsBlendRestore)
+	{
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+	}
+}
+
+void SDL3GraphicsBackend::DrawQuickBackdropShape(int x, int y, int width, int height, Shape *shape, bool flipY)
+{
+	float quadX = static_cast<float>(x);
+	float quadY = static_cast<float>(flipY ? y + height : y);
+	float quadW = static_cast<float>(width);
+	float quadH = static_cast<float>(flipY ? -height : height);
+
 	if (shape->ShapeType == 1)
 	{ // Line
 		int x1 = shape->FlipX ? width - 1 : 0;
@@ -1391,7 +1540,7 @@ void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height,
 		// Windows DX9 runtime doesn't support border width to my knowledge
 		Bitmap line(width, height);
 		line.DrawLine(x1, y1, x2, y2, shape->BorderColor | 0xFF000000);
-		DrawBitmap(line, x, y);
+		DrawBitmapQuad(line, quadX, quadY, quadW, quadH);
 	}
 	else
 	{
@@ -1401,7 +1550,7 @@ void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height,
 			currentInkEffect = -1;
 			glUniform4f(colorShaderColorLoc, ((shape->Color1 >> 16) & 0xFF) / 255.0f, ((shape->Color1 >> 8) & 0xFF) / 255.0f, (shape->Color1 & 0xFF) / 255.0f, 1.0f);
 			glUniform1i(colorShaderCircleClipLoc, shape->ShapeType == 3);
-			RenderQuad(static_cast<float>(x), static_cast<float>(y), static_cast<float>(width), static_cast<float>(height));
+			RenderQuad(quadX, quadY, quadW, quadH);
 		}
 		else if (shape->FillType == 2)
 		{ // Gradient
@@ -1419,7 +1568,7 @@ void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height,
 			glUniform4f(gradientShaderColor2Loc, r2, g2, b2, 1.0f);
 			glUniform1i(gradientShaderVerticalLoc, shape->VerticalGradient ? 1 : 0);
 			glUniform1i(gradientShaderCircleClipLoc, shape->ShapeType == 3);
-			RenderQuad(static_cast<float>(x), static_cast<float>(y), static_cast<float>(width), static_cast<float>(height));
+			RenderQuad(quadX, quadY, quadW, quadH);
 		}
 		else if (shape->FillType == 3)
 		{ // Motif
@@ -1443,7 +1592,7 @@ void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height,
 			glUniform2f(textureQuickbackdropShaderTileScaleLoc,
 						static_cast<float>(width) / static_cast<float>(tw),
 						static_cast<float>(height) / static_cast<float>(th));
-			RenderQuad(static_cast<float>(x), static_cast<float>(y), static_cast<float>(width), static_cast<float>(height));
+			RenderQuad(quadX, quadY, quadW, quadH);
 		}
 
 		if (shape->BorderSize > 0)
@@ -1466,7 +1615,7 @@ void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height,
 					border.DrawEllipseLines(i, i, innerW, innerH, shape->BorderColor | 0xFF000000);
 				}
 			}
-			DrawBitmap(border, x, y);
+			DrawBitmapQuad(border, quadX, quadY, quadW, quadH);
 		}
 	}
 }
@@ -1564,6 +1713,11 @@ void SDL3GraphicsBackend::DrawCounterBar(int x, int y, Counter *counter)
 
 void SDL3GraphicsBackend::DrawBitmap(Bitmap &bitmap, int x, int y)
 {
+	DrawBitmapQuad(bitmap, static_cast<float>(x), static_cast<float>(y), static_cast<float>(bitmap.GetWidth()), static_cast<float>(bitmap.GetHeight()));
+}
+
+void SDL3GraphicsBackend::DrawBitmapQuad(Bitmap &bitmap, float x, float y, float width, float height)
+{
 	if (bitmap.GetWidth() <= 0 || bitmap.GetHeight() <= 0)
 	{
 		return;
@@ -1584,7 +1738,7 @@ void SDL3GraphicsBackend::DrawBitmap(Bitmap &bitmap, int x, int y)
 	glUniform1i(defaultShader.texLoc, 0);
 	glUniform4f(defaultShader.colorLoc, 1.0f, 1.0f, 1.0f, 1.0f);
 
-	RenderQuad(static_cast<float>(x), static_cast<float>(y), static_cast<float>(bitmap.GetWidth()), static_cast<float>(bitmap.GetHeight()), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f);
+	RenderQuad(x, y, width, height);
 	glDeleteTextures(1, &tempTexture);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, 0);
@@ -1599,8 +1753,8 @@ void SDL3GraphicsBackend::DrawEffectRect(int x, int y, int width, int height, in
 
 	int srcX = std::max(0, x);
 	int srcY = std::max(0, y);
-	int srcW = std::min(width, logicalRenderWidth - srcX);
-	int srcH = std::min(height, logicalRenderHeight - srcY);
+	int srcW = std::min(x + width, logicalRenderWidth) - srcX;
+	int srcH = std::min(y + height, logicalRenderHeight) - srcY;
 	if (srcW <= 0 || srcH <= 0)
 	{
 		return;
@@ -2019,6 +2173,108 @@ SDL_Color SDL3GraphicsBackend::RGBAToSDLColor(int color)
 		static_cast<Uint8>(color & 0xFF),
 		static_cast<Uint8>((color >> 24) & 0xFF)
 	};
+}
+
+SDL3GraphicsBackend::TransitionSurfaceTarget* SDL3GraphicsBackend::EnsureTransitionSurface(int surface)
+{
+	if (surface < 0 || surface > 1 || renderTargetWidth <= 0 || renderTargetHeight <= 0)
+		return nullptr;
+
+	TransitionSurfaceTarget& target = transitionSurfaces[surface];
+	if (target.texture != 0 && target.width == renderTargetWidth && target.height == renderTargetHeight)
+		return &target;
+
+	if (target.framebuffer != 0) glDeleteFramebuffers(1, &target.framebuffer);
+	if (target.texture != 0) glDeleteTextures(1, &target.texture);
+
+	GLint filter = Application::Instance().GetAppData()->GetAntiAliasingWhenResizing() ? GL_LINEAR : GL_NEAREST;
+	glGenTextures(1, &target.texture);
+	glBindTexture(GL_TEXTURE_2D, target.texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, renderTargetWidth, renderTargetHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+	glGenFramebuffers(1, &target.framebuffer);
+	glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.texture, 0);
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+	{
+		backend->GetPlatform()->Log("Transition framebuffer is not complete!");
+	}
+
+	target.width = renderTargetWidth;
+	target.height = renderTargetHeight;
+	RestoreDrawFramebuffer();
+	return &target;
+}
+
+void SDL3GraphicsBackend::GetTransitionDisplaySize(int& width, int& height)
+{
+	width = logicalRenderWidth;
+	height = logicalRenderHeight;
+}
+
+void SDL3GraphicsBackend::CaptureTransitionSurface(int surface)
+{
+	TransitionSurfaceTarget* target = EnsureTransitionSurface(surface);
+	if (target == nullptr || renderTarget == 0)
+		return;
+
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, renderTarget);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target->framebuffer);
+	glBlitFramebuffer(0, 0, renderTargetWidth, renderTargetHeight, 0, 0, target->width, target->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	RestoreDrawFramebuffer();
+}
+
+void SDL3GraphicsBackend::FillTransitionSurface(int surface, int color)
+{
+	TransitionSurfaceTarget* target = EnsureTransitionSurface(surface);
+	if (target == nullptr)
+		return;
+
+	glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
+	glViewport(0, 0, target->width, target->height);
+	glClearColor(((color >> 16) & 0xFF) / 255.0f, ((color >> 8) & 0xFF) / 255.0f, (color & 0xFF) / 255.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	RestoreDrawFramebuffer();
+}
+
+void SDL3GraphicsBackend::DrawTransitionSurface(int surface, float xDest, float yDest, float wDest, float hDest, float u0, float v0, float u1, float v1, float alpha, int pattern, float patternWidth, float patternHeight, float surfaceWidth, float surfaceHeight)
+{
+	if (surface < 0 || surface > 1 || transitionShaderProgram == 0 || renderTarget == 0)
+		return;
+	const TransitionSurfaceTarget& target = transitionSurfaces[surface];
+	if (target.texture == 0)
+		return;
+
+	glBindFramebuffer(GL_FRAMEBUFFER, renderTarget);
+	glViewport(0, 0, renderTargetWidth, renderTargetHeight);
+	drawingLayer = false;
+
+	glUseProgram(transitionShaderProgram);
+	currentInkEffect = -1;
+	glUniform1f(transitionShaderAlphaLoc, alpha);
+	glUniform1i(transitionShaderPatternLoc, pattern);
+	glUniform2f(transitionShaderSizeLoc, surfaceWidth, surfaceHeight);
+	glUniform2f(transitionShaderRevealLoc, patternWidth, patternHeight);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, target.texture);
+	glUniform1i(transitionShaderTextureLoc, 0);
+
+	RenderQuad(xDest, yDest, wDest, hDest, 0.0f, 0.0f, 0.0f, u0, 1.0f - v0, u1, 1.0f - v1);
+}
+
+void SDL3GraphicsBackend::ReleaseTransitionSurfaces()
+{
+	for (TransitionSurfaceTarget& target : transitionSurfaces)
+	{
+		if (target.framebuffer != 0) glDeleteFramebuffers(1, &target.framebuffer);
+		if (target.texture != 0) glDeleteTextures(1, &target.texture);
+		target = TransitionSurfaceTarget();
+	}
 }
 
 SDL_FRect SDL3GraphicsBackend::CalculateRenderTargetRect()

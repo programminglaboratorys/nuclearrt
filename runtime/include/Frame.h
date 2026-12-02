@@ -13,6 +13,7 @@
 #include "ObjectInstance.h"
 #include "ObjectSelector.h"
 #include "Timer.h"
+#include "Transition.h"
 
 class Frame {
 public:
@@ -32,8 +33,12 @@ public:
 
 	int BackgroundColor = 0;
 
+	std::shared_ptr<TransitionData> FadeIn;
+	std::shared_ptr<TransitionData> FadeOut;
+
 	std::vector<Layer> Layers;
 
+	std::vector<ObjectSelector*> Selectors;
 	std::unordered_map<unsigned int, ObjectInstance*> ObjectInstances;
 	unsigned int MaxObjectInstanceHandle = 0;
 	
@@ -70,6 +75,9 @@ public:
 	void MarkForDeletion(ObjectInstance* instance) {
 		if (instance) {
 			instancesMarkedForDeletion.push_back(instance->Handle);
+			for (ObjectSelector* selector : Selectors) {
+				selector->RemoveInstance(instance->Handle);
+			}
 		}
 	}
 
@@ -95,8 +103,8 @@ public:
 	void DrawLayer(Layer& layer);
 	void DrawCounterNumbers(CounterBase *counter, int value, int x, int y);
 
-	std::vector<unsigned int> GetImagesUsed();
-	std::vector<unsigned int> GetFontsUsed();
+	void GetImagesUsed(std::vector<unsigned int>& imagesUsed);
+	void GetFontsUsed(std::vector<unsigned int>& fontsUsed);
 	virtual std::vector<unsigned int> GetSoundsUsed() { return {}; }
 
 	ObjectInstance* CreateInstance(ObjectInstance* createdInstance, short x, short y, unsigned int layer, short instanceValue, unsigned int objectInfoHandle, short angle, bool postInitialize = false, ObjectInstance* parentInstance = nullptr);
