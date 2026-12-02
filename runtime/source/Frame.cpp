@@ -17,6 +17,11 @@
 #include "GraphicsBackend.h"
 #include "InputBackend.h"
 #include "PlatformBackend.h"
+#if defined(_MSC_VER)
+#define NR_SUPPRESS_WARNING(n) __pragma(warning(suppress: n))
+#else
+#define NR_SUPPRESS_WARNING(n)
+#endif
 
 constexpr float PI = 3.14159265358979323846f;
 
@@ -265,10 +270,13 @@ void Frame::UpdateScrolling(int newX, int newY)
 		newLayerDx = static_cast<int>(layer.XCoefficient * newLayerDx);
 		oldLayerDy = static_cast<int>(layer.YCoefficient * oldLayerDy);
 		newLayerDy = static_cast<int>(layer.YCoefficient * newLayerDy);
+		int curX = instance->GetX().GetIntValue();
+		int curY = instance->GetY().GetIntValue();
 
-		int nX = (instance->GetX().GetIntValue() + oldLayerDx) - newLayerDx + deltaX;
-		int nY = (instance->GetY().GetIntValue() + oldLayerDy) - newLayerDy + deltaY;
+		int nX = (curX + oldLayerDx) - newLayerDx + deltaX;
+		int nY = (curY + oldLayerDy) - newLayerDy + deltaY;
 
+		if (nX != curX || nY != curY)
 			instance->SetPosition(CValue(nX), CValue(nY));
 	}
 }
@@ -292,6 +300,7 @@ CValue Frame::GetYBottomEdge()
 {
 	return CValue(scrollY + Application::Instance().GetAppData()->GetWindowHeight());
 }
+
 
 void Frame::DrawLayer(Layer& layer)
 {
@@ -332,7 +341,10 @@ void Frame::DrawLayer(Layer& layer)
 
 		if (instance->Type == 1)
 		{
-			auto& imageBank = ImageBank::Instance();
+			//cull objects outside of view
+			if (IsOutsideView(instance, static_cast<int>(scrollX * layer.XCoefficient), static_cast<int>(scrollY * layer.YCoefficient), viewWidth, viewHeight))
+				continue;
+
 			unsigned int imageId = ((Backdrop*)instance)->Image;
 
 			graphics->DrawTexture(
@@ -343,6 +355,12 @@ void Frame::DrawLayer(Layer& layer)
 		{
 			if (!((Active*)instance)->Visible) continue;
 			if (((Active*)instance)->GetXScale() <= 0.0f || ((Active*)instance)->GetYScale() <= 0.0f) continue;
+
+			//cull objects outside of view
+			if (((Active*)instance)->AutomaticRotation
+				? IsRotatedOutsideView(instance, scrollX, scrollY, viewWidth, viewHeight)
+				: IsOutsideView(instance, scrollX, scrollY, viewWidth, viewHeight))
+				continue;
 
 			auto& imageBank = ImageBank::Instance();
 			auto& animations = ((Active*)instance)->animations;
@@ -374,8 +392,11 @@ void Frame::DrawLayer(Layer& layer)
 		else if (instance->Type == 3) // Text
 		{
 			if (!((StringObject*)instance)->Visible) continue;
+			//cull objects outside of view
+			if (IsOutsideView(instance, scrollX, scrollY, viewWidth, viewHeight))
+				continue;
 
-			std::string text = ((StringObject*)instance)->GetText().GetStringValue();
+			const std::string& text = ((StringObject*)instance)->GetTextRef();
 			graphics->DrawText(
 				FontBank::Instance().GetFont(((StringObject*)instance)->GetFont()),
 				instance->GetX().GetIntValue() - scrollX,
@@ -461,6 +482,10 @@ void Frame::DrawLayer(Layer& layer)
 		{
 			int scrollXOffset = scrollX * layer.XCoefficient;
 			int scrollYOffset = scrollY * layer.YCoefficient;
+			//cull objects outside of view
+			if (IsOutsideView(instance, scrollXOffset, scrollYOffset, viewWidth, viewHeight))
+				continue;
+
 			graphics->DrawQuickBackdrop(instance->GetX().GetIntValue() - scrollXOffset, instance->GetY().GetIntValue() - scrollYOffset, ((QuickBackdrop*)instance)->Width, ((QuickBackdrop*)instance)->Height, &((QuickBackdrop*)instance)->shape);
 		}
 		else if (instance->Type >= 32) // Extension
