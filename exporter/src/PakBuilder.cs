@@ -6,6 +6,8 @@ using CTFAK.EXE;
 using CTFAK.FileReaders;
 using CTFAK.Memory;
 using CTFAK.Utils;
+using System.Threading.Tasks;
+
 using static CollisionMaskBuilder;
 
 public class PakBuilder
@@ -42,26 +44,51 @@ public class PakBuilder
 
 		PakFile mainPak = new PakFile();
 
-		//images
-		foreach (var image in gameData.Images.Items.Values)
+		var imageEntries = new PakEntry[(gameData.Images.Items.Count)];
+		var MaskEntries = new PakEntry[gameData.Images.Items.Count];
+
+		var options = new ParallelOptions
 		{
-			var entry = new PakEntry { Path = $"images/{image.Handle}.rgba" };
-			MemoryStream imageStream = WriteCompressedImage(image.bitmap);
-			entry.Size = (uint)imageStream.Length;
-			entry.Data = imageStream.ToArray();
+		    MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1)
+		};
+
+		//images & masks
+		Parallel.ForEach(gameData.Images.Items.Values, options, (image, state, index) =>
+		{
+			// generate an image entry
+			var imageEntry = new PakEntry { Path = $"images/{image.Handle}.rgba" };
+
+			Bitmap imagebitmap = image.bitmap;
+			byte[] imageRawData = new byte[imagebitmap.Width * imagebitmap.Height * 4];
+			BitmapData bitmapData = imagebitmap.LockBits(new Rectangle(0, 0, imagebitmap.Width, imagebitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+			Marshal.Copy(bitmapData.Scan0, imageRawData, 0, imageRawData.Length);
+			imagebitmap.UnlockBits(bitmapData);
+
+			MemoryStream imageStream = WriteCompressedBitMap(imageRawData, image.Flags["Alpha"] || image.Flags["RGBA"]);
+			imageEntry.Size = (uint)imageStream.Length;
+			imageEntry.Data = imageStream.ToArray();
 			imageStream.Close();
+			imageEntries[index] = imageEntry;
+
+
+			// generate an image entry
+			CollisionMask collisionMask = GenerateCollisionMask(image, imageRawData);
+
+			var maskEntry = new PakEntry { Path = $"images/masks/{collisionMask.Handle}.bin" };
+			MemoryStream maskStream = WriteCompressedMask(collisionMask);
+			maskEntry.Size = (uint)maskStream.Length;
+			maskEntry.Data = maskStream.ToArray();
+			maskStream.Close();
+			MaskEntries[index] = maskEntry;
+		});
+
+		foreach (var entry in imageEntries)
+		{
 			mainPak.AddEntry(entry);
 		}
 
-		//collision masks
-		var collisionMasks = CollisionMaskBuilder.BuildCollisionMask(gameData);
-		foreach (var mask in collisionMasks)
+		foreach (var entry in MaskEntries)
 		{
-			var entry = new PakEntry { Path = $"images/masks/{mask.Handle}.bin" };
-			MemoryStream maskStream = WriteCompressedMask(mask);
-			entry.Size = (uint)maskStream.Length;
-			entry.Data = maskStream.ToArray();
-			maskStream.Close();
 			mainPak.AddEntry(entry);
 		}
 
@@ -140,7 +167,7 @@ public class PakBuilder
 	{
 		Dictionary<Tuple<string, List<string>>, PakFile> shaderVersions = new Dictionary<Tuple<string, List<string>>, PakFile>() {
 			{ Tuple.Create("gles300", new List<string> { "web", "mobile" }), new PakFile() },
-			{ Tuple.Create("gl330", new List<string> { "desktop" }), new PakFile() }
+			{ Tuple.Create("gl330", new List<string> { "desktop", "wiiu" }), new PakFile() }
 		};
 		var baseShaderFolder = new DirectoryInfo(Path.Combine(outputPath.FullName, "shaders"));
 		if (baseShaderFolder.Exists)
@@ -165,10 +192,16 @@ public class PakBuilder
 			foreach (var hash in EffectBankExporter.thirdPartyShaderHashes)
 			{
 				var fragFile = EffectBankExporter.GetThirdPartyFrag(outputPath, shaderVersion.Item1, hash);
-				if (fragFile == null || !fragFile.Exists) continue;
+				byte[] data;
+				if (fragFile != null && fragFile.Exists)
+					data = File.ReadAllBytes(fragFile.FullName);
+				else if (EffectBankExporter.translatedShaders.TryGetValue(hash, out var generated))
+					data = System.Text.Encoding.UTF8.GetBytes(shaderVersion.Item1 == "gles300" ? generated.Gles300 : generated.Gl330);
+				else
+					continue;
 
 				var entry = new PakEntry { Path = $"shaders/thirdparty/{hash}.frag" };
-				entry.Data = File.ReadAllBytes(fragFile.FullName);
+				entry.Data = data;
 				entry.Size = (uint)entry.Data.Length;
 				shaderVersions[shaderVersion].AddEntry(entry);
 			}
@@ -225,6 +258,27 @@ public class PakBuilder
 		return new MemoryStream(comp, 0, encodedLength);
 	}
 
+	// expects Format32bppArgb bitmaps!
+	public static MemoryStream WriteCompressedBitMap(byte[] uncomp, bool hasAlphaChannel = true)
+	{
+		// swap BGRA to RGBA
+		for (int i = 0; i < uncomp.Length; i += 4)
+		{
+			(uncomp[i], uncomp[i + 2]) = (uncomp[i + 2], uncomp[i]);
+			// images masked by a transparent colour become black
+			if (!hasAlphaChannel && uncomp[i + 3] == 0)
+				uncomp[i] = uncomp[i + 1] = uncomp[i + 2] = 0;
+		}
+
+		byte[] comp = new byte[K4os.Compression.LZ4.LZ4Codec.MaximumOutputSize(uncomp.Length)];
+		int encodedLength = K4os.Compression.LZ4.LZ4Codec.Encode(
+			uncomp, 0, uncomp.Length,
+			comp, 0, comp.Length,
+			K4os.Compression.LZ4.LZ4Level.L09_HC);
+
+		return new MemoryStream(comp, 0, encodedLength);
+	}
+
 	public static MemoryStream WriteCompressedMask(CollisionMask mask)
 	{
 		byte[] uncomp = mask.Data;
@@ -248,8 +302,8 @@ public class PakBuilder
 		bw.Write(mask.Data.Length);
 		bw.Write(comp, 0, compressedSize);
 
-		bw.Flush(); 
-		ms.Position = 0; 
+		bw.Flush();
+		ms.Position = 0;
 
 		return ms;
 	}
