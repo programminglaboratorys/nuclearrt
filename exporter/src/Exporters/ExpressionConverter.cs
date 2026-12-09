@@ -123,7 +123,7 @@ public class ExpressionConverter
 		{ (ObjectType.System, 20), _ => "StringRight(" }, // String Right
 		{ (ObjectType.System, 21), _ => "Mid(" }, // Mid
 		{ (ObjectType.System, 22), _ => "StringLength(" }, // String Length
-	  	{ (ObjectType.System, 23), e => $"CValue({(e.Loader as DoubleExp).FloatValue})" },
+	  	{ (ObjectType.System, 23), e => $"CValue({Convert.ToDouble(((DoubleExp)e.Loader).Value).ToString("0.0###############", System.Globalization.CultureInfo.InvariantCulture)})" },
 		{ (ObjectType.System, 24), e => $"Application::Instance().GetAppData()->GetGlobalValue({GetGlobalValueIndex(e.Loader as GlobalCommon)})" }, // Global Value
 		{ (ObjectType.System, 28), _ => "MathHelper::Trunc(" }, // Int
 		{ (ObjectType.System, 29), _ => "MathHelper::Abs(" }, // Abs(
@@ -193,7 +193,7 @@ public class ExpressionConverter
 				ExpressionLoader loader = (ExpressionLoader)expression.Loader;
 
 				if (loader is StringExp) stringBuilder.Append($"CValue(\"{(loader as StringExp).Value}\")");
-				else if (loader is DoubleExp) stringBuilder.Append($"CValue({(loader as DoubleExp).FloatValue})");
+				else if (loader is DoubleExp) stringBuilder.Append($"CValue({Convert.ToDouble(loader.Value).ToString("0.0###############", System.Globalization.CultureInfo.InvariantCulture)})");
 				else stringBuilder.Append($"CValue({loader.Value})");
 				break;
 			default:
@@ -359,7 +359,7 @@ public class ExpressionConverter
 			if (exporter == null)
 			{
 				ObjectCommon? common = Exporter.Instance.GameData.frameitems.GetValueOrDefault(GetObject(expression.ObjectInfo, Exporter.Instance.CurrentFrame).Item1)?.properties as ObjectCommon;
-				Logger.Log($"Extension exporter not found for ObjectInfo {expression.ObjectInfo} ({common?.Identifier ?? ""})");
+				Logger.Log($"Extension exporter not found for ObjectInfo {expression.ObjectInfo} ({common?.Identifier ?? ""})", LogLevel.Error);
 				stringBuilder.Append($"Extension exporter not found for ObjectInfo {expression.ObjectInfo} ({common?.Identifier ?? ""}). ({expression.ObjectType}, {expression.Num})");
 				HandleUnimplemented(stringBuilder, expression, eventBase);
 				return stringBuilder;
@@ -492,7 +492,7 @@ public class ExpressionConverter
 						//if (UseInstance(expression, eventBase))
 						//	return stringBuilder.Append("((Counter*)instance)->GetValue()");
 						//else
-							return stringBuilder.Append($"({objectSelector}.Count() > 0 ? ((Counter*)*({objectSelector}.begin()))->GetValue() : CValue(0))");
+						return stringBuilder.Append($"({objectSelector}.Count() > 0 ? ((Counter*)*({objectSelector}.begin()))->GetValue() : CValue(0))");
 					}
 				case 81: // minvalue
 					{
@@ -571,7 +571,7 @@ public class ExpressionConverter
 	{
 
 		result.Append($"/* Expression not found: ({expression.ObjectType}, {expression.Num}) */");
-		Logger.Log($"No expresion match, ObjectType: {expression.ObjectType}, Num: {expression.Num}");
+		Logger.Log($"No expresion match, ObjectType: {expression.ObjectType}, Num: {expression.Num}", LogLevel.Error);
 	}
 
 	public static string ConvertExpression(ExpressionParameter expressions, EventBase eventBase = null)

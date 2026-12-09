@@ -61,11 +61,10 @@ bool SDL2PlatformBackend::ShouldQuit()
 #endif
 		//game controller connected or disconnected
 		if (event.type == SDL_CONTROLLERDEVICEADDED) {
-			backend->GetInput()->gamepads.push_back(SDL_GameControllerOpen(event.jdevice.which));
+			backend->GetInput()->AddGamepad(event.cdevice.which);
 		}
 		else if (event.type == SDL_CONTROLLERDEVICEREMOVED) {
-			SDL_GameControllerClose(backend->GetInput()->gamepads.back());
-			backend->GetInput()->gamepads.pop_back();
+			backend->GetInput()->RemoveGamepad(event.cdevice.which);
 		}
 
 		if (event.type == SDL_WINDOWEVENT) {
@@ -174,6 +173,11 @@ float SDL2PlatformBackend::GetTimeDelta()
 void SDL2PlatformBackend::Delay(unsigned int ms)
 {
     SDL_Delay(ms);
+}
+
+void SDL2PlatformBackend::SetWindowTitle(const std::string& title)
+{
+	SDL_SetWindowTitle(backend->GetGraphics()->GetSDLWindow(), title.c_str());
 }
 
 void SDL2PlatformBackend::SetFullscreen(bool fullscreen)

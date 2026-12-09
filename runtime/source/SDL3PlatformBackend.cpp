@@ -61,11 +61,10 @@ bool SDL3PlatformBackend::ShouldQuit()
 			case SDL_EVENT_QUIT:
 				return true;
 			case SDL_EVENT_GAMEPAD_ADDED:
-				backend->GetInput()->gamepads.push_back(SDL_OpenGamepad(event.gdevice.which));
+				backend->GetInput()->AddGamepad(event.gdevice.which);
 				break;
 			case SDL_EVENT_GAMEPAD_REMOVED:
-				SDL_CloseGamepad(backend->GetInput()->gamepads.back());
-				backend->GetInput()->gamepads.pop_back();
+				backend->GetInput()->RemoveGamepad(event.gdevice.which);
 				break;
 		}
 	}
@@ -155,6 +154,11 @@ std::string SDL3PlatformBackend::GetAppPath()
 #else
 	return SDL_GetBasePath();
 #endif
+}
+
+void SDL3PlatformBackend::SetWindowTitle(const std::string& title)
+{
+	SDL_SetWindowTitle(backend->GetGraphics()->GetSDLWindow(), title.c_str());
 }
 
 void SDL3PlatformBackend::SetFullscreen(bool fullscreen)

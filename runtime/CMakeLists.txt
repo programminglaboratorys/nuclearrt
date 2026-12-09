@@ -96,6 +96,9 @@ elseif(PLATFORM_WINDOWS)
     add_executable(${PROJECT_NAME} ${SOURCES} ${HEADERS} ${IMGUI_SOURCES} resources.rc)
     # Always recompile the resource script
     set_source_files_properties(resources.rc PROPERTIES VS_SETTINGS "MinimalRebuildFromTracking=false")
+    if(NOT MSVC)
+        target_link_options(${PROJECT_NAME} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-Wl,--subsystem,windows>)
+    endif()
 else()
     add_executable(${PROJECT_NAME} ${SOURCES} ${HEADERS} ${IMGUI_SOURCES})
 endif()
@@ -116,6 +119,7 @@ elseif(PLATFORM_MACOS OR PLATFORM_IOS)
 else()
     set_target_properties(${PROJECT_NAME} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 endif()
 

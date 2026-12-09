@@ -9,14 +9,13 @@
 #include "FontBank.h"
 #include "ImageBank.h"
 #include <math.h>
+#include <cstddef>
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include "lz4.h"
 #ifdef NUCLEAR_DEBUG_UI
 #include "DebugUI.h"
-#include "imgui.h"
-#include <imgui_impl_sdl3.h>
 #endif
 
 void SDL3GraphicsBackend::Initialize() {
@@ -75,7 +74,10 @@ void SDL3GraphicsBackend::Initialize() {
 	}
 
 	SDL_GL_MakeCurrent(window, glContext);
+	
+#if !defined(PLATFORM_WEB)
 	SDL_GL_SetSwapInterval(1);
+#endif
 
 #if defined(PLATFORM_IOS)
 	{
@@ -107,28 +109,44 @@ void SDL3GraphicsBackend::Initialize() {
 
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-	float verts[] = {
-		0.0f, 0.0f, 0.0f, 0.0f,
-		1.0f, 0.0f, 1.0f, 0.0f,
-		1.0f, 1.0f, 1.0f, 1.0f,
-		0.0f, 0.0f, 0.0f, 0.0f,
-		1.0f, 1.0f, 1.0f, 1.0f,
-		0.0f, 1.0f, 0.0f, 1.0f};
+	QuadVertex verts[4];
+	WriteUnitQuad(verts, 0.0f, 0.0f, 1.0f, 1.0f);
 
 	glGenVertexArrays(1, &quadVAO);
 	glGenBuffers(1, &quadVBO);
 
 	glBindVertexArray(quadVAO);
 	glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
-	glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
-	
-	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
-	glEnableVertexAttribArray(0);
-	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
-	glEnableVertexAttribArray(1);
-	
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_DYNAMIC_DRAW);
+	SetupQuadVertexAttributes();
+
+	std::vector<uint16_t> indices(MAX_BATCH_QUADS * 6);
+	for (int i = 0; i < MAX_BATCH_QUADS; i++)
+	{
+		uint16_t base = static_cast<uint16_t>(i * 4);
+		indices[i * 6 + 0] = base + 0;
+		indices[i * 6 + 1] = base + 1;
+		indices[i * 6 + 2] = base + 2;
+		indices[i * 6 + 3] = base + 0;
+		indices[i * 6 + 4] = base + 2;
+		indices[i * 6 + 5] = base + 3;
+	}
+	batchVertices.resize(MAX_BATCH_QUADS * 4);
+
+	glGenVertexArrays(1, &batchVAO);
+	glGenBuffers(1, &batchVBO);
+	glGenBuffers(1, &batchEBO);
+
+	glBindVertexArray(batchVAO);
+	glBindBuffer(GL_ARRAY_BUFFER, batchVBO);
+	glBufferData(GL_ARRAY_BUFFER, MAX_BATCH_QUADS * 4 * sizeof(QuadVertex), nullptr, GL_STREAM_DRAW);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, batchEBO);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(uint16_t), indices.data(), GL_STATIC_DRAW);
+	SetupQuadVertexAttributes();
+
 	glBindVertexArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	boundVertexArray = VA_NONE;
 
 	CreateStandardShaders();
 
@@ -138,104 +156,6 @@ void SDL3GraphicsBackend::Initialize() {
 
 #ifdef NUCLEAR_DEBUG_UI
 	DEBUG_UI.Initialize(window, glContext);
-
-	DEBUG_UI.AddWindow(Application::Instance().GetAppData()->GetAppName(), [this]()
-					   {
-		ImGui::Text("Platform: %s", backend->platform ? backend->platform->GetPlatformName().c_str() : "");
-		ImGui::Text("Assets directory: %s", backend->platform ? backend->platform->GetAssetsDirectory().c_str() : "");
-
-		if (ImGui::CollapsingHeader("Window")) {
-			ImGui::Checkbox("Fit Inside", &Application::Instance().GetAppData()->GetFitInside());
-			ImGui::Checkbox("Resize Display", &Application::Instance().GetAppData()->GetResizeDisplay());
-			ImGui::Checkbox("Dont Center Frame", &Application::Instance().GetAppData()->GetDontCenterFrame());
-		}
-		
-		if(ImGui::CollapsingHeader("Global Variables")) {
-			if (ImGui::CollapsingHeader("Values")) {
-				std::vector<CValue>& altValues = Application::Instance().GetAppData()->GetGlobalValues();
-				for (int i = 0; i < altValues.size(); i++) {
-					if (altValues[i].GetType() == 0) {
-						ImGui::InputInt(("Value " + std::to_string(i)).c_str(), altValues[i].GetIntValuePtr());
-					}
-					else if (altValues[i].GetType() == 1) {
-						ImGui::InputDouble(("Value " + std::to_string(i)).c_str(), altValues[i].GetDoubleValuePtr());
-					}
-				}
-			}
-			if (ImGui::CollapsingHeader("Strings")) {
-				std::vector<std::string>& altStrings = Application::Instance().GetAppData()->GetGlobalStrings();
-				for (int i = 0; i < altStrings.size(); i++) {
-					char buffer[256];
-					strncpy(buffer, altStrings[i].c_str(), sizeof(buffer) - 1);
-					buffer[sizeof(buffer) - 1] = '\0';
-					if (ImGui::InputText(("String " + std::to_string(i)).c_str(), buffer, sizeof(buffer))) {
-						altStrings[i] = buffer;
-					}
-				}
-			}
-		}
-
-		//jump to frame
-		static int frameIndex = 0;
-		ImGui::InputInt("Frame Index", &frameIndex);
-		if (ImGui::Button("Jump to Frame")) {
-			Application::Instance().QueueStateChange(GameState::JumpToFrame, frameIndex);
-		}
-
-		if (ImGui::CollapsingHeader("Current Frame")) {
-			Frame* currentFrame = Application::Instance().GetCurrentFrame().get();
-			ImGui::Text("Current Frame: %s", currentFrame->Name.c_str());
-			ImGui::Text("Current Frame Index: %d", currentFrame->Index);
-
-			if (ImGui::TreeNode("Object Instances")) {
-				int i = 0;
-				for (auto& [handle, instance] : currentFrame->ObjectInstances) {					
-					if (ImGui::TreeNode(std::string(instance->Name + "##" + std::to_string(handle)).c_str())) {
-						ImGui::Text("Handle: %d", handle);
-						ImGui::Text("Position: %d, %d", instance->GetX().GetIntValue(), instance->GetY().GetIntValue());
-						ImGui::Text("Type: %d", instance->Type);
-
-						if (instance->Type == 2)
-						{
-							ImGui::Checkbox("Visible", &((Active*)instance)->Visible);
-						}
-						else if (instance->Type == 3)
-						{
-							ImGui::Checkbox("Visible", &((StringObject*)instance)->Visible);
-							
-							if (ImGui::TreeNode("Paragraphs")) {
-								ImGui::Text("Displayed Text: %s", ((StringObject*)instance)->GetText().GetStringValue().c_str());
-								ImGui::Text("Alterable Text: %s", ((StringObject*)instance)->AlterableText.c_str());
-
-								if (ImGui::TreeNode("Paragraphs")) {
-									for (int i = 0; i < ((StringObject*)instance)->Paragraphs.size(); i++) {
-										ImGui::Text("Paragraph %d: %s", i, ((StringObject*)instance)->Paragraphs[i].Text.c_str());
-									}
-									ImGui::TreePop();
-								}
-
-								ImGui::TreePop();
-							}
-						}
-						else if (instance->Type == 7)
-						{
-							ImGui::Text("Value: %d", ((Counter*)instance)->GetValue().GetIntValue());
-						}
-
-						if (ImGui::TreeNode("Effect")) {
-							ImGui::Text("Effect: %d", instance->Effect);
-							ImGui::Text("Effect Parameter: %d", instance->GetBlendCoefficient().GetIntValue());
-							ImGui::TreePop();
-						}
-
-						ImGui::TreePop();
-					}
-
-					i++;
-				}
-				ImGui::TreePop();
-			}
-		} });
 #endif
 }
 
@@ -298,6 +218,20 @@ void SDL3GraphicsBackend::Deinitialize()
 	if (quadVBO != 0) {
 		glDeleteBuffers(1, &quadVBO);
 		quadVBO = 0;
+	}
+
+	batchQuadCount = 0;
+	if (batchVAO != 0) {
+		glDeleteVertexArrays(1, &batchVAO);
+		batchVAO = 0;
+	}
+	if (batchVBO != 0) {
+		glDeleteBuffers(1, &batchVBO);
+		batchVBO = 0;
+	}
+	if (batchEBO != 0) {
+		glDeleteBuffers(1, &batchEBO);
+		batchEBO = 0;
 	}
 
 	if (defaultShader.program != 0) {
@@ -632,6 +566,14 @@ void SDL3GraphicsBackend::BeginDrawing()
 	}
 
 	currentInkEffect = -1;
+	boundProgram = 0;
+	boundMVPLoc = -1;
+	desiredBlend = BLEND_NORMAL;
+	currentBlend = BLEND_UNKNOWN;
+	boundVertexArray = VA_NONE;
+	batchQuadCount = 0;
+	drawCallCount = 0;
+	quadCount = 0;
 
 	// resize render target if needed
 	logicalRenderWidth = std::min(Application::Instance().GetAppData()->GetWindowWidth(), Application::Instance().GetCurrentFrame()->Width);
@@ -663,6 +605,7 @@ void SDL3GraphicsBackend::EndDrawing()
 		return;
 	}
 
+	FlushBatch();
 	BindDefaultFramebuffer();
 
 	int windowWidth, windowHeight;
@@ -700,19 +643,13 @@ void SDL3GraphicsBackend::EndDrawing()
 		2.0f * rect.x / windowWidth - 1.0f, -(2.0f * rect.y / windowHeight - 1.0f) - 2.0f * rect.h / windowHeight, 0.0f, 1.0f};
 	glUniformMatrix4fv(defaultShader.mvpLoc, 1, GL_FALSE, mvp);
 
-	float presentVerts[] = {
-		0.0f, 0.0f, 0.0f, 0.0f,
-		1.0f, 0.0f, 1.0f, 0.0f,
-		1.0f, 1.0f, 1.0f, 1.0f,
-		0.0f, 0.0f, 0.0f, 0.0f,
-		1.0f, 1.0f, 1.0f, 1.0f,
-		0.0f, 1.0f, 0.0f, 1.0f};
-	glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
+	QuadVertex presentVerts[4];
+	WriteUnitQuad(presentVerts, 0.0f, 0.0f, 1.0f, 1.0f);
+	desiredBlend = BLEND_NORMAL;
+	ApplyDrawState();
 	glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(presentVerts), presentVerts);
-
-	glBindVertexArray(quadVAO);
-	glDrawArrays(GL_TRIANGLES, 0, 6);
-	glBindVertexArray(0);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	drawCallCount++;
 
 #ifdef NUCLEAR_DEBUG_UI
 	DEBUG_UI.EndFrame();
@@ -736,6 +673,8 @@ void SDL3GraphicsBackend::EndDrawing()
 
 void SDL3GraphicsBackend::Clear(int color)
 {
+	FlushBatch();
+
 	float r = ((color >> 16) & 0xFF) / 255.0f;
 	float g = ((color >> 8) & 0xFF) / 255.0f;
 	float b = (color & 0xFF) / 255.0f;
@@ -745,6 +684,8 @@ void SDL3GraphicsBackend::Clear(int color)
 
 void SDL3GraphicsBackend::BeginLayerDrawing()
 {
+	FlushBatch();
+
 	CreateLayerRenderTarget(renderTargetWidth, renderTargetHeight);
 	glBindFramebuffer(GL_FRAMEBUFFER, layerRenderTarget);
 	glViewport(0, 0, renderTargetWidth, renderTargetHeight);
@@ -755,6 +696,8 @@ void SDL3GraphicsBackend::BeginLayerDrawing()
 
 void SDL3GraphicsBackend::EndLayerDrawing(int rgbCoefficient, int effect, unsigned char effectParameter, EffectInstance *effectInstance)
 {
+	FlushBatch();
+
 	if (!drawingLayer)
 	{
 		return;
@@ -764,29 +707,14 @@ void SDL3GraphicsBackend::EndLayerDrawing(int rgbCoefficient, int effect, unsign
 	glViewport(0, 0, renderTargetWidth, renderTargetHeight);
 	drawingLayer = false;
 
-	bool needsBlendRestore = false;
-	if (effect == 9) // Add
-	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE);
-		needsBlendRestore = true;
-	}
-	else if (effect == 11) // Subtract
-	{
-		glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-		needsBlendRestore = true;
-	}
-
 	GLuint backgroundTextureId = 0;
 	if (effectInstance != nullptr && effectInstance->UsesBackground)
 		backgroundTextureId = CaptureSceneBackground();
 
 	ApplyEffectParameters(effectInstance, renderTargetWidth, renderTargetHeight, rgbCoefficient, effect, effectParameter, layerRenderTargetTexture, backgroundTextureId);
+	desiredBlend = BlendModeForEffect(effect);
 	RenderQuad(0.0f, 0.0f, static_cast<float>(logicalRenderWidth), static_cast<float>(logicalRenderHeight), 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f);
-
-	if (needsBlendRestore)
-	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-	}
+	desiredBlend = BLEND_NORMAL;
 }
 
 GLuint SDL3GraphicsBackend::CompileShader(GLenum type, const char *source)
@@ -960,8 +888,7 @@ void SDL3GraphicsBackend::UseEffectShader(int effect)
 		effect = 0;
 	}
 
-	if (currentInkEffect < 0) // third party shader
-		glUseProgram(defaultShader.program);
+	UseProgram(defaultShader.program, defaultShader.mvpLoc);
 
 	if (currentInkEffect != effect)
 	{
@@ -971,6 +898,16 @@ void SDL3GraphicsBackend::UseEffectShader(int effect)
 		}
 		currentInkEffect = effect;
 	}
+}
+
+void SDL3GraphicsBackend::UseProgram(GLuint program, GLint mvpLoc)
+{
+	if (program != boundProgram)
+	{
+		glUseProgram(program);
+		boundProgram = program;
+	}
+	boundMVPLoc = mvpLoc;
 }
 
 void SDL3GraphicsBackend::CreateRenderTarget(int width, int height)
@@ -1089,25 +1026,28 @@ void SDL3GraphicsBackend::ApplyEffectParameters(EffectInstance *effectInstance, 
 		EffectShader *shader = LoadShader(effectInstance->filename);
 		if (shader != nullptr)
 		{
-			glUseProgram(shader->program);
-			currentInkEffect = -1;
+			UseProgram(shader->program, shader->mvpLoc);
 			program = shader->program;
 			texLoc = shader->texLoc;
 			colorLoc = shader->colorLoc;
 			bgLoc = shader->bgLoc;
 
-			GLint pixelWidthLoc = glGetUniformLocation(shader->program, "fPixelWidth");
-			GLint pixelHeightLoc = glGetUniformLocation(shader->program, "fPixelHeight");
-			if (pixelWidthLoc >= 0)
-				glUniform1f(pixelWidthLoc, 1.0f / textureWidth);
-			if (pixelHeightLoc >= 0)
-				glUniform1f(pixelHeightLoc, 1.0f / textureHeight);
+			if (shader->pixelWidthLoc >= 0)
+				glUniform1f(shader->pixelWidthLoc, 1.0f / textureWidth);
+			if (shader->pixelHeightLoc >= 0)
+				glUniform1f(shader->pixelHeightLoc, 1.0f / textureHeight);
 
 			for (auto &param : effectInstance->Parameters)
 			{
-				GLint loc = glGetUniformLocation(shader->program, param.Name.c_str());
-				if (loc < 0) // auto-translated shaders suffix parameters whose names are reserved in GLSL
-					loc = glGetUniformLocation(shader->program, (param.Name + "_").c_str());
+				auto locIt = shader->paramLocs.find(param.Name);
+				if (locIt == shader->paramLocs.end())
+				{
+					GLint found = glGetUniformLocation(shader->program, param.Name.c_str());
+					if (found < 0) // auto-translated shaders suffix parameters whose names are reserved in GLSL
+						found = glGetUniformLocation(shader->program, (param.Name + "_").c_str());
+					locIt = shader->paramLocs.emplace(param.Name, found).first;
+				}
+				GLint loc = locIt->second;
 				if (loc < 0)
 					continue;
 				if (param.Type == 0)
@@ -1182,42 +1122,7 @@ void SDL3GraphicsBackend::RenderQuad(float x, float y, float w, float h, float a
 		0.0f, 0.0f, -1.0f, 0.0f,
 		2.0f / orthoW * transform[12] - 1.0f, -2.0f / orthoH * transform[13] + 1.0f, 0.0f, 1.0f};
 
-	GLint currentProgram;
-	glGetIntegerv(GL_CURRENT_PROGRAM, &currentProgram);
-
-	GLint mvpLoc = -1;
-	// check effect shaders
-	if (currentInkEffect >= 0 && static_cast<GLuint>(currentProgram) == defaultShader.program)
-	{
-		mvpLoc = defaultShader.mvpLoc;
-	}
-	else if (static_cast<GLuint>(currentProgram) == colorShaderProgram)
-	{
-		mvpLoc = colorShaderMVPLoc;
-	}
-	else if (static_cast<GLuint>(currentProgram) == textureQuickbackdropShaderProgram)
-	{
-		mvpLoc = textureQuickbackdropShaderMVPLoc;
-	}
-	else if (static_cast<GLuint>(currentProgram) == gradientShaderProgram)
-	{
-		mvpLoc = gradientShaderMVPLoc;
-	}
-	else if (transitionShaderProgram != 0 && static_cast<GLuint>(currentProgram) == transitionShaderProgram)
-	{
-		mvpLoc = transitionShaderMVPLoc;
-	}
-	else
-	{
-		for (auto &pair : thirdPartyShaders)
-		{
-			if (pair.second.program == static_cast<GLuint>(currentProgram))
-			{
-				mvpLoc = pair.second.mvpLoc;
-				break;
-			}
-		}
-	}
+	GLint mvpLoc = boundMVPLoc;
 
 	if (mvpLoc != -1)
 	{
@@ -1225,20 +1130,134 @@ void SDL3GraphicsBackend::RenderQuad(float x, float y, float w, float h, float a
 	}
 
 	// update uv coords for this draw
-	float verts[] = {
-		0.0f, 0.0f, u0, v0,
-		1.0f, 0.0f, u1, v0,
-		1.0f, 1.0f, u1, v1,
-		0.0f, 0.0f, u0, v0,
-		1.0f, 1.0f, u1, v1,
-		0.0f, 1.0f, u0, v1
-	};
-	glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
+	QuadVertex verts[4];
+	WriteUnitQuad(verts, u0, v0, u1, v1);
+	ApplyDrawState();
 	glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	drawCallCount++;
+	quadCount++;
+}
 
-	glBindVertexArray(quadVAO);
-	glDrawArrays(GL_TRIANGLES, 0, 6);
-	glBindVertexArray(0);
+void SDL3GraphicsBackend::SetupQuadVertexAttributes()
+{
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(QuadVertex), (void*)offsetof(QuadVertex, x));
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(QuadVertex), (void*)offsetof(QuadVertex, u));
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(QuadVertex), (void*)offsetof(QuadVertex, r));
+	glEnableVertexAttribArray(2);
+	glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(QuadVertex), (void*)offsetof(QuadVertex, inkEffect));
+	glEnableVertexAttribArray(3);
+}
+
+void SDL3GraphicsBackend::WriteUnitQuad(QuadVertex* out, float u0, float v0, float u1, float v1)
+{
+	const float corners[4][4] = {
+		{0.0f, 0.0f, u0, v0},
+		{1.0f, 0.0f, u1, v0},
+		{0.0f, 1.0f, u0, v1},
+		{1.0f, 1.0f, u1, v1}};
+	for (int i = 0; i < 4; i++)
+	{
+		out[i] = {corners[i][0], corners[i][1], corners[i][2], corners[i][3], 255, 255, 255, 255, 0.0f};
+	}
+}
+
+void SDL3GraphicsBackend::BatchTexturedQuad(GLuint texture, int effect, float x, float y, float w, float h, float angle, float pivotX, float pivotY, int rgbCoefficient, unsigned char effectParameter)
+{
+	BlendMode blend = BlendModeForEffect(effect);
+	if (batchQuadCount > 0 && (texture != batchTexture || blend != batchBlend || batchQuadCount >= MAX_BATCH_QUADS))
+	{
+		FlushBatch();
+	}
+	batchTexture = texture;
+	batchBlend = blend;
+
+	float rad = angle * (3.14159265358979323846f / 180.0f);
+	float cosA = cosf(rad);
+	float sinA = sinf(rad);
+	float ax = w * cosA, ay = w * sinA;
+	float bx = -h * sinA, by = h * cosA;
+	float tx = x + pivotX * (1 - cosA) + pivotY * sinA;
+	float ty = y + pivotY * (1 - cosA) - pivotX * sinA;
+
+	uint8_t r = static_cast<uint8_t>((rgbCoefficient >> 16) & 0xFF);
+	uint8_t g = static_cast<uint8_t>((rgbCoefficient >> 8) & 0xFF);
+	uint8_t b = static_cast<uint8_t>(rgbCoefficient & 0xFF);
+	uint8_t a = static_cast<uint8_t>(255 - effectParameter);
+	float ink = (effect >= 0 && effect < STANDARD_EFFECT_COUNT) ? static_cast<float>(effect) : 0.0f;
+
+	QuadVertex* v = &batchVertices[batchQuadCount * 4];
+	v[0] = {tx, ty, 0.0f, 0.0f, r, g, b, a, ink};
+	v[1] = {ax + tx, ay + ty, 1.0f, 0.0f, r, g, b, a, ink};
+	v[2] = {ax + bx + tx, ay + by + ty, 1.0f, 1.0f, r, g, b, a, ink};
+	v[3] = {bx + tx, by + ty, 0.0f, 1.0f, r, g, b, a, ink};
+	batchQuadCount++;
+	quadCount++;
+}
+
+void SDL3GraphicsBackend::FlushBatch()
+{
+	if (batchQuadCount == 0)
+	{
+		return;
+	}
+
+	UseEffectShader(0);
+	float orthoW = static_cast<float>(logicalRenderWidth > 0 ? logicalRenderWidth : renderTargetWidth);
+	float orthoH = static_cast<float>(logicalRenderHeight > 0 ? logicalRenderHeight : renderTargetHeight);
+	SetOrthoProjection(defaultShader.program, defaultShader.mvpLoc, orthoW, orthoH);
+	glUniform1i(defaultShader.texLoc, 0);
+	glUniform4f(defaultShader.colorLoc, 1.0f, 1.0f, 1.0f, 1.0f);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, batchTexture);
+
+	desiredBlend = batchBlend;
+	ApplyDrawState(VA_BATCH);
+	glBufferData(GL_ARRAY_BUFFER, MAX_BATCH_QUADS * 4 * sizeof(QuadVertex), nullptr, GL_STREAM_DRAW);
+	glBufferSubData(GL_ARRAY_BUFFER, 0, batchQuadCount * 4 * sizeof(QuadVertex), batchVertices.data());
+	glDrawElements(GL_TRIANGLES, batchQuadCount * 6, GL_UNSIGNED_SHORT, nullptr);
+	drawCallCount++;
+
+	desiredBlend = BLEND_NORMAL;
+	batchQuadCount = 0;
+}
+
+SDL3GraphicsBackend::BlendMode SDL3GraphicsBackend::BlendModeForEffect(int effect)
+{
+	if (effect == 9) // Add
+		return BLEND_ADD;
+	if (effect == 11) // Subtract
+		return BLEND_SUBTRACT;
+	return BLEND_NORMAL;
+}
+
+void SDL3GraphicsBackend::ApplyDrawState(BoundVertexArray vertexArray)
+{
+	if (desiredBlend != currentBlend)
+	{
+		switch (desiredBlend)
+		{
+		case BLEND_ADD:
+			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE);
+			break;
+		case BLEND_SUBTRACT:
+			glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+			break;
+		default:
+			glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+			break;
+		}
+		currentBlend = desiredBlend;
+	}
+
+	if (boundVertexArray != vertexArray)
+	{
+		glBindVertexArray(vertexArray == VA_BATCH ? batchVAO : quadVAO);
+		glBindBuffer(GL_ARRAY_BUFFER, vertexArray == VA_BATCH ? batchVBO : quadVBO);
+		boundVertexArray = vertexArray;
+	}
 }
 
 void SDL3GraphicsBackend::LoadTexture(int id)
@@ -1299,6 +1318,8 @@ void SDL3GraphicsBackend::LoadTexture(int id)
 
 void SDL3GraphicsBackend::UnloadTexture(int id)
 {
+	FlushBatch();
+
 	auto it = textures.find(id);
 	if (it == textures.end())
 	{
@@ -1327,18 +1348,19 @@ void SDL3GraphicsBackend::DrawTexture(int id, int x, int y, int offsetX, int off
 	if (effect == 1)
 		color = 0xFFFFFF;
 
-	bool needsBlendRestore = false;
-
-	if (effect == 9) // Add
+	if (effectInstance == nullptr)
 	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE);
-		needsBlendRestore = true;
+		BatchTexturedQuad(texture.textureId, effect,
+			static_cast<float>(x) - (static_cast<float>(offsetX) * scaleX),
+			static_cast<float>(y) - (static_cast<float>(offsetY) * scaleY),
+			static_cast<float>(imageInfo->Width) * scaleX,
+			static_cast<float>(imageInfo->Height) * scaleY,
+			static_cast<float>(360 - angle),
+			static_cast<float>(offsetX) * scaleX, static_cast<float>(offsetY) * scaleY,
+			color, effectParameter);
+		return;
 	}
-	else if (effect == 11) // Subtract
-	{
-		glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-		needsBlendRestore = true;
-	}
+	FlushBatch();
 
 	float drawX = static_cast<float>(x) - (static_cast<float>(offsetX) * scaleX);
 	float drawY = static_cast<float>(y) - (static_cast<float>(offsetY) * scaleY);
@@ -1358,12 +1380,9 @@ void SDL3GraphicsBackend::DrawTexture(int id, int x, int y, int offsetX, int off
 
 	ApplyEffectParameters(effectInstance, texture.width, texture.height, color, effect, effectParameter, texture.textureId, backgroundTextureId);
 
+	desiredBlend = BlendModeForEffect(effect);
 	RenderQuad(drawX, drawY, width, height, drawAngle, static_cast<float>(offsetX) * scaleX, static_cast<float>(offsetY) * scaleY);
-
-	if (needsBlendRestore)
-	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-	}
+	desiredBlend = BLEND_NORMAL;
 }
 
 EffectShader *SDL3GraphicsBackend::LoadShader(const std::string &hash)
@@ -1410,6 +1429,8 @@ EffectShader *SDL3GraphicsBackend::LoadShader(const std::string &name, const std
 	shader.texLoc = glGetUniformLocation(program, "uTexture");
 	shader.colorLoc = glGetUniformLocation(program, "uColor");
 	shader.bgLoc = glGetUniformLocation(program, "bkd");
+	shader.pixelWidthLoc = glGetUniformLocation(program, "fPixelWidth");
+	shader.pixelHeightLoc = glGetUniformLocation(program, "fPixelHeight");
 
 	auto inserted = thirdPartyShaders.emplace(name, shader);
 	return &inserted.first->second;
@@ -1451,6 +1472,8 @@ void SDL3GraphicsBackend::EnsureQuickBackdropTarget(int width, int height)
 
 void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height, Shape *shape, int rgbCoefficient, int effect, unsigned char effectParameter, EffectInstance *effectInstance)
 {
+	FlushBatch();
+
 	if (width <= 0 || height <= 0)
 	{
 		return;
@@ -1489,18 +1512,6 @@ void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height,
 
 	RestoreDrawFramebuffer();
 
-	bool needsBlendRestore = false;
-	if (effect == 9) // Add
-	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE);
-		needsBlendRestore = true;
-	}
-	else if (effect == 11) // Subtract
-	{
-		glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-		needsBlendRestore = true;
-	}
-
 	GLuint backgroundTextureId = 0;
 	if (effectInstance != nullptr && effectInstance->UsesBackground)
 	{
@@ -1509,12 +1520,9 @@ void SDL3GraphicsBackend::DrawQuickBackdrop(int x, int y, int width, int height,
 
 	ApplyEffectParameters(effectInstance, pixelW, pixelH, rgbCoefficient, effect, effectParameter, quickBackdropTexture, backgroundTextureId);
 
+	desiredBlend = BlendModeForEffect(effect);
 	RenderQuad(static_cast<float>(x), static_cast<float>(y), static_cast<float>(width), static_cast<float>(height));
-
-	if (needsBlendRestore)
-	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-	}
+	desiredBlend = BLEND_NORMAL;
 }
 
 void SDL3GraphicsBackend::DrawQuickBackdropShape(int x, int y, int width, int height, Shape *shape, bool flipY)
@@ -1540,8 +1548,7 @@ void SDL3GraphicsBackend::DrawQuickBackdropShape(int x, int y, int width, int he
 	{
 		if (shape->FillType == 1)
 		{ // Solid Color
-			glUseProgram(colorShaderProgram);
-			currentInkEffect = -1;
+			UseProgram(colorShaderProgram, colorShaderMVPLoc);
 			glUniform4f(colorShaderColorLoc, ((shape->Color1 >> 16) & 0xFF) / 255.0f, ((shape->Color1 >> 8) & 0xFF) / 255.0f, (shape->Color1 & 0xFF) / 255.0f, 1.0f);
 			glUniform1i(colorShaderCircleClipLoc, shape->ShapeType == 3);
 			RenderQuad(quadX, quadY, quadW, quadH);
@@ -1556,8 +1563,7 @@ void SDL3GraphicsBackend::DrawQuickBackdropShape(int x, int y, int width, int he
 			float g2 = ((shape->Color2 >> 8) & 0xFF) / 255.0f;
 			float b2 = (shape->Color2 & 0xFF) / 255.0f;
 
-			glUseProgram(gradientShaderProgram);
-			currentInkEffect = -1;
+			UseProgram(gradientShaderProgram, gradientShaderMVPLoc);
 			glUniform4f(gradientShaderColor1Loc, r1, g1, b1, 1.0f);
 			glUniform4f(gradientShaderColor2Loc, r2, g2, b2, 1.0f);
 			glUniform1i(gradientShaderVerticalLoc, shape->VerticalGradient ? 1 : 0);
@@ -1574,8 +1580,7 @@ void SDL3GraphicsBackend::DrawQuickBackdropShape(int x, int y, int width, int he
 
 			GLTexture &texture = texIt->second;
 
-			glUseProgram(textureQuickbackdropShaderProgram);
-			currentInkEffect = -1;
+			UseProgram(textureQuickbackdropShaderProgram, textureQuickbackdropShaderMVPLoc);
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, texture.textureId);
 			glUniform1i(textureQuickbackdropShaderTextureLoc, 0);
@@ -1616,6 +1621,8 @@ void SDL3GraphicsBackend::DrawQuickBackdropShape(int x, int y, int width, int he
 
 void SDL3GraphicsBackend::DrawCounterBar(int x, int y, Counter *counter)
 {
+	FlushBatch();
+
 	if (counter->Width <= 0 || counter->Height <= 0)
 	{
 		return;
@@ -1695,8 +1702,7 @@ void SDL3GraphicsBackend::DrawCounterBar(int x, int y, Counter *counter)
 		}
 	}
 
-	glUseProgram(gradientShaderProgram);
-	currentInkEffect = -1;
+	UseProgram(gradientShaderProgram, gradientShaderMVPLoc);
 	glUniform4f(gradientShaderColor1Loc, r1, g1, b1, 1.0f);
 	glUniform4f(gradientShaderColor2Loc, r2, g2, b2, 1.0f);
 	glUniform1i(gradientShaderCircleClipLoc, 0);
@@ -1712,6 +1718,8 @@ void SDL3GraphicsBackend::DrawBitmap(Bitmap &bitmap, int x, int y)
 
 void SDL3GraphicsBackend::DrawBitmapQuad(Bitmap &bitmap, float x, float y, float width, float height)
 {
+	FlushBatch();
+
 	if (bitmap.GetWidth() <= 0 || bitmap.GetHeight() <= 0)
 	{
 		return;
@@ -1740,6 +1748,8 @@ void SDL3GraphicsBackend::DrawBitmapQuad(Bitmap &bitmap, float x, float y, float
 
 void SDL3GraphicsBackend::DrawEffectRect(int x, int y, int width, int height, int rgbCoefficient, int effect, unsigned char effectParameter, EffectInstance *effectInstance)
 {
+	FlushBatch();
+
 	if (width <= 0 || height <= 0)
 	{
 		return;
@@ -1821,26 +1831,11 @@ void SDL3GraphicsBackend::DrawEffectRect(int x, int y, int width, int height, in
 	glBindFramebuffer(GL_FRAMEBUFFER, drawingLayer ? layerRenderTarget : renderTarget);
 	glViewport(0, 0, renderTargetWidth, renderTargetHeight);
 
-	bool needsBlendRestore = false;
-	if (effect == 9) // Add
-	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE);
-		needsBlendRestore = true;
-	}
-	else if (effect == 11) // Subtract
-	{
-		glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-		needsBlendRestore = true;
-	}
-
 	ApplyEffectParameters(effectInstance, pixelSrcW, pixelSrcH, rgbCoefficient, effect, effectParameter, tempTexture);
 
+	desiredBlend = BlendModeForEffect(effect);
 	RenderQuad(static_cast<float>(srcX), static_cast<float>(srcY), static_cast<float>(srcW), static_cast<float>(srcH), 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f);
-
-	if (needsBlendRestore)
-	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-	}
+	desiredBlend = BLEND_NORMAL;
 
 	glDeleteTextures(1, &tempTexture);
 	if (composedFramebuffer != 0)
@@ -1924,6 +1919,8 @@ void SDL3GraphicsBackend::LoadFont(int id)
 
 void SDL3GraphicsBackend::UnloadFont(int id)
 {
+	FlushBatch();
+
 	auto it = fonts.find(id);
 	if (it != fonts.end())
 	{
@@ -1991,6 +1988,8 @@ void SDL3GraphicsBackend::DrawText(FontInfo *fontInfo, int x, int y, int width, 
 	}
 	else
 	{
+		FlushBatch();
+
 		// something changed in the text, clear texture cache for this object
 		if (objectHandle != -1)
 		{
@@ -2086,32 +2085,24 @@ void SDL3GraphicsBackend::DrawText(FontInfo *fontInfo, int x, int y, int width, 
 		y += height - textureHeight;
 	}
 
-	bool needsBlendRestore = false;
-	if (effect == 9) // Add
+	if (effectInstance == nullptr)
 	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE);
-		needsBlendRestore = true;
+		BatchTexturedQuad(texture.textureId, effect, static_cast<float>(x), static_cast<float>(y), static_cast<float>(textureWidth), static_cast<float>(textureHeight), 0.0f, 0.0f, 0.0f, rgbCoefficient, effectParameter);
+		return;
 	}
-	else if (effect == 11) // Subtract
-	{
-		glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-		needsBlendRestore = true;
-	}
+	FlushBatch();
 
 	GLuint backgroundTextureId = 0;
-	if (effectInstance != nullptr && effectInstance->UsesBackground)
+	if (effectInstance->UsesBackground)
 	{
 		backgroundTextureId = CaptureObjectBackground(x, y, textureWidth, textureHeight);
 	}
 
 	ApplyEffectParameters(effectInstance, textureWidth, textureHeight, rgbCoefficient, effect, effectParameter, texture.textureId, backgroundTextureId);
 
+	desiredBlend = BlendModeForEffect(effect);
 	RenderQuad(static_cast<float>(x), static_cast<float>(y), static_cast<float>(textureWidth), static_cast<float>(textureHeight));
-
-	if (needsBlendRestore)
-	{
-		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-	}
+	desiredBlend = BLEND_NORMAL;
 }
 
 void SDL3GraphicsBackend::RemoveOldTextCache()
@@ -2212,6 +2203,8 @@ void SDL3GraphicsBackend::GetTransitionDisplaySize(int& width, int& height)
 
 void SDL3GraphicsBackend::CaptureTransitionSurface(int surface)
 {
+	FlushBatch();
+
 	TransitionSurfaceTarget* target = EnsureTransitionSurface(surface);
 	if (target == nullptr || renderTarget == 0)
 		return;
@@ -2224,6 +2217,8 @@ void SDL3GraphicsBackend::CaptureTransitionSurface(int surface)
 
 void SDL3GraphicsBackend::FillTransitionSurface(int surface, int color)
 {
+	FlushBatch();
+
 	TransitionSurfaceTarget* target = EnsureTransitionSurface(surface);
 	if (target == nullptr)
 		return;
@@ -2237,6 +2232,8 @@ void SDL3GraphicsBackend::FillTransitionSurface(int surface, int color)
 
 void SDL3GraphicsBackend::DrawTransitionSurface(int surface, float xDest, float yDest, float wDest, float hDest, float u0, float v0, float u1, float v1, float alpha, int pattern, float patternWidth, float patternHeight, float surfaceWidth, float surfaceHeight)
 {
+	FlushBatch();
+
 	if (surface < 0 || surface > 1 || transitionShaderProgram == 0 || renderTarget == 0)
 		return;
 	const TransitionSurfaceTarget& target = transitionSurfaces[surface];
@@ -2247,8 +2244,7 @@ void SDL3GraphicsBackend::DrawTransitionSurface(int surface, float xDest, float 
 	glViewport(0, 0, renderTargetWidth, renderTargetHeight);
 	drawingLayer = false;
 
-	glUseProgram(transitionShaderProgram);
-	currentInkEffect = -1;
+	UseProgram(transitionShaderProgram, transitionShaderMVPLoc);
 	glUniform1f(transitionShaderAlphaLoc, alpha);
 	glUniform1i(transitionShaderPatternLoc, pattern);
 	glUniform2f(transitionShaderSizeLoc, surfaceWidth, surfaceHeight);
@@ -2263,6 +2259,8 @@ void SDL3GraphicsBackend::DrawTransitionSurface(int surface, float xDest, float 
 
 void SDL3GraphicsBackend::ReleaseTransitionSurfaces()
 {
+	FlushBatch();
+
 	for (TransitionSurfaceTarget& target : transitionSurfaces)
 	{
 		if (target.framebuffer != 0) glDeleteFramebuffers(1, &target.framebuffer);
